@@ -2066,6 +2066,7 @@ end
 ---@class aukit.Player
 ---@field isPaused boolean Whether the player is paused.
 ---@field position number The current position of the audio, in seconds
+---@field min_position number The farthest that it is allowed to seek back
 ---@field volume number The volume of the audio
 ---@field hdr boolean Whether the player is using HDR mode
 ---@field loaderTask Task The task that is loading the audio
@@ -2110,7 +2111,7 @@ end
 function Player:seek(pos)
     expect.range(pos, 0)
     if not self.playerTask then error("Player is stopped", 2) end
-    self.position = pos
+    self.position = math_max(pos, self.min_position)
     self.invalidate = true
     for _, v in ipairs(self.speakers) do v.stop() end
 end
@@ -2179,13 +2180,20 @@ function aukit.player(loop, callback, volume, ...)
         position = 0,
         hdr = hdr,
         volume = volume,
-        speakers = speakers
+        speakers = speakers,
+        min_position = 0
     }, Player_mt)
+    local cleared = 0
+    local decoded_ahead = 0 -- the # of decoded
     local decoded = {}
     local id = tostring(player)
     player.loaderTask = loop:addTask(function()
         local n = 0
         for chunk, pos in callback do
+
+            while decoded_ahead - math_floor(player.position * 48000) > 48000 * 30 do
+                os_pullEvent()
+            end
             for j = 1, #chunk do
                 local c, d = chunk[j], decoded[j]
                 if not d then d = {} decoded[j] = d end
@@ -2194,6 +2202,7 @@ function aukit.player(loop, callback, volume, ...)
                 end
             end
             n = n + #chunk[1]
+            decoded_ahead = n
             os_queueEvent("aukit.loader_next", id)
             repeat local _, param = os_pullEvent("aukit.loader_next")
             until param == id
@@ -2206,8 +2215,22 @@ function aukit.player(loop, callback, volume, ...)
             if not player.isPaused and decoded[1] and decoded[1][spos] then
                 local chunk = {}
                 for j = 1, #decoded do
-                    chunk[j] = {table_unpack(decoded[j], spos, math_min(spos + 47999, #decoded[j]))}
+                    chunk[j] = {table_unpack(decoded[j], spos, math_min(spos + 47999, decoded_ahead))}
                 end
+
+                -- remove everything older than 60 from decoded
+
+                local cut_off_spos = spos - 48000 * 60
+
+                if cut_off_spos > cleared then
+                    for j = 1, #decoded do
+                        local d = decoded[j]
+                        for i = cleared + 1, cut_off_spos do d[i] = nil end
+                    end
+                    cleared = cut_off_spos
+                    player.min_position = (cleared + 1) / 48000
+                end
+
                 local vol = player.volume or 1
                 if player.hdr then
                     local max = 0
@@ -2233,7 +2256,7 @@ function aukit.player(loop, callback, volume, ...)
                 end end
                 parallel.waitForAll(table_unpack(fn))
                 player.invalidate = false
-            elseif not player.isPaused and player.loaderTask == nil and spos == #decoded[1] + 1 then
+            elseif not player.isPaused and player.loaderTask == nil and spos == decoded_ahead + 1 then
                 player.playerTask = nil
                 return
             else
