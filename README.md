@@ -109,6 +109,8 @@ Map command format:
     1&2=1           -> mix input channels 1 & 2 to output channel 1 (can work as stereo-to-mono mixdown)
     1[,10]=1        -> map first 10 seconds of input channel 1 to output channel 1
 ```
+## Fork
+the purpose of the fork is to clip the buffering on aukit.player for my other project
 
 ## License
 AUKit is licensed under the MIT license.
